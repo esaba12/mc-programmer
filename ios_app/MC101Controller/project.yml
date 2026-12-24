@@ -1,0 +1,46 @@
+name: MC101Controller
+options:
+  bundleIdPrefix: com.esaba
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+packages:
+  MCProgrammer:
+    path: ../../swift_lib
+
+schemes:
+  MC101Controller:
+    build:
+      targets:
+        MC101Controller: all
+    run:
+      config: Debug
+
+targets:
+  MC101Controller:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    dependencies:
+      - package: MCProgrammer
+        product: MCProgrammer
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: MC-101 Pad
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+        UIRequiresFullScreen: true
+        UIApplicationSupportsIndirectInputEvents: true
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "2"
+        SUPPORTS_MACCATALYST: "NO"
+        CODE_SIGN_STYLE: Automatic
+        PRODUCT_BUNDLE_IDENTIFIER: com.esaba.mc101controller
