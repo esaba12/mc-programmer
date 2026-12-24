@@ -94,9 +94,10 @@ public final class CoreMIDITransport: Transport {
 
         // 4. Create an input port whose receive block defers to `handleIncoming`.
         var inPort: MIDIPortRef = 0
-        // We need to capture self by unowned reference inside the C-context
-        // block. The block is owned by CoreMIDI for the lifetime of the port.
-        var weakSelf: CoreMIDITransport?
+        // Capture self weakly (via a local weak var so the block doesn't hold
+        // self strongly) to avoid a retain cycle: self owns the client, which
+        // owns the port, which owns this block.
+        weak var weakSelf: CoreMIDITransport?
         let block: MIDIReadBlock = { packetList, _ in
             weakSelf?.handleIncoming(packetList)
         }
@@ -104,7 +105,7 @@ public final class CoreMIDITransport: Transport {
             client, "\(clientName).in" as CFString, &inPort, block)
         guard status == noErr else { throw CoreMIDIError.inputPortCreate(status) }
         self.inPort = inPort
-        weakSelf = self  // now safe — we're past the throws
+        weakSelf = self  // now safe — all stored properties are set
 
         // 5. Wire the source endpoint to the input port.
         status = MIDIPortConnectSource(inPort, source, nil)
@@ -171,14 +172,15 @@ public final class CoreMIDITransport: Transport {
         try send(message)
 
         // Wait for one complete Sys-Ex reply, or for the timeout to expire.
+        // Loop on a predicate so a spurious wakeup doesn't return early,
+        // bounded by the deadline.
         condition.lock()
         defer { condition.unlock() }
-        if frames.isEmpty {
-            condition.wait(until: Date().addingTimeInterval(timeout))
+        let deadline = Date().addingTimeInterval(timeout)
+        while frames.isEmpty && Date() < deadline {
+            condition.wait(until: deadline)
         }
-        if frames.isEmpty {
-            return []
-        }
+        guard !frames.isEmpty else { return [] }
         return frames.removeFirst()
     }
 
@@ -215,32 +217,39 @@ public final class CoreMIDITransport: Transport {
         // Walk the packet list and append every byte. Sys-Ex messages may
         // span packet boundaries, so we accumulate into `pending` and
         // commit a frame each time we see 0xF7.
+        //
+        // Packets are packed back-to-back (timeStamp + length + `length` data
+        // bytes), so we iterate the raw bytes rather than copying `MIDIPacket`
+        // structs — `MIDIPacketNext` on a stack copy reads past the first
+        // packet and into uninitialised memory.
         condition.lock()
         defer {
             condition.signal()
             condition.unlock()
         }
 
-        var packet = list.pointee.packet
-        for _ in 0..<list.pointee.numPackets {
-            let length = Int(packet.length)
-            withUnsafePointer(to: &packet.data) { dataPtr in
-                dataPtr.withMemoryRebound(to: UInt8.self, capacity: length) { bytePtr in
-                    for i in 0..<length {
-                        let b = bytePtr[i]
-                        if pending.isEmpty && b != 0xF0 {
-                            // Skip non-Sys-Ex bytes (active sensing, clock, …).
-                            continue
-                        }
-                        pending.append(b)
-                        if b == 0xF7 {
-                            frames.append(pending)
-                            pending.removeAll(keepingCapacity: true)
-                        }
-                    }
+        let count = Int(list.pointee.numPackets)
+        let dataOffset = MemoryLayout<MIDIPacket>.offset(of: \.data)!
+        let lengthOffset = MemoryLayout<MIDIPacket>.offset(of: \.length)!
+        let listRaw = UnsafeRawPointer(list)
+        var packet = listRaw.advanced(by: MemoryLayout<MIDIPacketList>.offset(of: \.packet)!)
+
+        for _ in 0..<count {
+            let length = Int(packet.load(fromByteOffset: lengthOffset, as: UInt16.self))
+            let data = packet.advanced(by: dataOffset)
+            for i in 0..<length {
+                let b = data.load(fromByteOffset: i, as: UInt8.self)
+                if pending.isEmpty && b != 0xF0 {
+                    // Skip non-Sys-Ex bytes (active sensing, clock, …).
+                    continue
+                }
+                pending.append(b)
+                if b == 0xF7 {
+                    frames.append(pending)
+                    pending.removeAll(keepingCapacity: true)
                 }
             }
-            packet = MIDIPacketNext(&packet).pointee
+            packet = data.advanced(by: length)
         }
     }
 }

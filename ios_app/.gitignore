@@ -1,0 +1,10 @@
+# Xcode / Swift
+DerivedData/
+build/
+*.xcresult
+xcuserdata/
+*.xcuserdatad/
+*.moved-aside
+
+# OS
+.DS_Store
